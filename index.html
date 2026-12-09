@@ -123,13 +123,13 @@ const CONFIG = {
   },
   holes: {
     url: "https://services8.arcgis.com/9xnaIOyvIUUiImVv/arcgis/rest/services/Borehole_log_ver_3_Test/FeatureServer/2",
-    parentField: "parentglobalid",   // matches BoreholeLogs.GUID
+    parentField: "parentglobalID",   // matches BoreholeLogs.GUID
     sortField: "BOT_M"               // where each interval starts, so holes list top to bottom
   },
   samples: {
     url: "https://services8.arcgis.com/9xnaIOyvIUUiImVv/arcgis/rest/services/Borehole_log_ver_3_Test/FeatureServer/3",
-    parentField: "parentglobalid1",  // field on Samples
-    matchesHoleField: "parentglobalid", // the Holes field it equals (use "GlobalID" if each sample points at its own hole)
+    parentField: "parentglobalID1",  // field on Samples
+    matchesHoleField: "parentglobalID", // the Holes field it equals (use "GlobalID" if each sample points at its own hole)
     sortField: "SAMPLE_TOP"                    // optional: field name of "From (m)" so samples list by depth
   },
 
