@@ -1,0 +1,633 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Borehole data download</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1f2933; --muted: #5f6b7a; --line: #d5dbe3; --card: #f6f8fa;
+    --accent: #0b6bcb; --accent-fg: #ffffff; --warn: #8a4b00; --err: #b42318; --ok: #067647;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1c2127; --fg: #e8ecf1; --muted: #a3aebb; --line: #37414d; --card: #252c34;
+      --accent: #4c9aff; --accent-fg: #0b1220; --warn: #f2b35e; --err: #ff8a80; --ok: #6fd3a0;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 560px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 18px; margin: 0 0 2px; }
+  h2 { font-size: 13px; margin: 0 0 8px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  p { margin: 0 0 12px; }
+  .muted { color: var(--muted); }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin-bottom: 12px; }
+  label { display: block; padding: 3px 0; }
+  label input[type="radio"], label input[type="checkbox"] { margin-right: 8px; }
+  .stack { padding: 6px 0 0; font-size: 13px; color: var(--muted); }
+  .hint { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
+  .indent { margin: 2px 0 6px 24px; }
+  select, textarea, input[type="text"], input[type="number"], input[type="date"] { width: 100%; margin: 4px 0 6px; padding: 7px 8px; font: inherit; color: var(--fg);
+                     background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
+  input[type="number"] { width: 90px; display: inline-block; margin: 0 4px; }
+  input[type="date"] { width: auto; display: inline-block; margin: 0 6px 0 4px; }
+  button { width: 100%; padding: 11px 14px; font: inherit; font-weight: 600; color: var(--accent-fg);
+           background: var(--accent); border: 0; border-radius: 8px; cursor: pointer; }
+  button:disabled { opacity: .55; cursor: default; }
+  button:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-visible, a:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: 2px; }
+  #status { margin: 12px 0 6px; font-weight: 600; min-height: 1.4em; }
+  #status.err { color: var(--err); } #status.ok { color: var(--ok); } #status.warn { color: var(--warn); }
+  ul#log { list-style: none; margin: 0; padding: 0; color: var(--muted); font-size: 13px; }
+  ul#log li { padding: 1px 0; }
+  ul#log li.warn { color: var(--warn); }
+  #fallback { margin-top: 8px; font-size: 13px; }
+  #setup { border-color: var(--warn); }
+  code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Download borehole data</h1>
+  <p class="muted">Boreholes with their drilling info, holes and samples, in one file.</p>
+
+  <section id="setup" hidden>
+    <strong>Setup needed.</strong> Open this file in a text editor and replace the layer addresses in
+    <code>CONFIG</code> at the top of the script with the real ones from your service.
+  </section>
+
+  <section id="signin" hidden>
+    <h2>Sign in</h2>
+    <p>Sign in with your organization account to read the borehole data.</p>
+    <button id="signinBtn" type="button">Sign in</button>
+  </section>
+
+  <div id="main">
+    <section>
+      <h2>1. Choose a well</h2>
+      <label class="stack">Well ID
+        <input type="text" id="wellInput" list="wellList" autocomplete="off" spellcheck="false" aria-label="Well ID" placeholder="Start typing or pick a well ID">
+        <datalist id="wellList"></datalist>
+      </label>
+      <p class="hint">Downloads every borehole recorded for this well, with its drilling info, holes and samples.</p>
+    </section>
+
+    <section>
+      <h2>2. File</h2>
+      <label><input type="radio" name="format" value="xlsx" checked>Excel workbook (one sheet per table)</label>
+      <label><input type="radio" name="format" value="csv">CSV files in a ZIP (one file per table)</label>
+      <label><input type="checkbox" id="optKeys" checked>Include ID columns (lets you relate the tables again)</label>
+      <label><input type="checkbox" id="optNames">Use field names instead of labels in the column headings</label>
+    </section>
+
+    <button id="go" type="button">Download</button>
+  </div>
+
+  <div id="status" role="status" aria-live="polite"></div>
+  <ul id="log"></ul>
+  <div id="fallback" hidden>Download did not start? <a id="dl" href="#">Click here to save the file</a>.</div>
+  <noscript>This page needs JavaScript.</noscript>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js" defer></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" defer></script>
+<script src="https://unpkg.com/@esri/arcgis-rest-request@4/dist/bundled/request.umd.js" defer></script>
+
+<script id="app">
+"use strict";
+
+/* ====================================================================
+   CONFIG: replace the layer addresses with the ones from your service.
+   Each url is the full address of one layer or table, ending in
+   /FeatureServer/<number>.
+   ==================================================================== */
+const CONFIG = {
+  // Sign-in. Leave clientId empty if the layers are public. For layers shared only
+  // with your organization, paste the Client ID of an "OAuth 2.0 credentials" item
+  // whose Redirect URL is the exact address of this page.
+  auth: {
+    clientId: "",
+    portal: "https://auroraenviro.maps.arcgis.com/home"   // for ArcGIS Enterprise use https://<your portal>/sharing/rest
+  },
+
+  points: {
+    url: "https://services8.arcgis.com/9xnaIOyvIUUiImVv/arcgis/rest/services/Borehole_log_ver_3_Test/FeatureServer/0",
+    idField: "BOREHOLE_ID",          // borehole name shown to people
+    keyField: "GlobalID_2"     // matches BoreholeLogs.GUID
+  },
+  logs: {
+    url: "https://services8.arcgis.com/9xnaIOyvIUUiImVv/arcgis/rest/services/Borehole_log_ver_3_Test/FeatureServer/1",
+    keyField: "GUID"           // matches Points.GlobalID_2, and Holes.parentglobalid
+  },
+  holes: {
+    url: "https://services8.arcgis.com/9xnaIOyvIUUiImVv/arcgis/rest/services/Borehole_log_ver_3_Test/FeatureServer/2",
+    parentField: "parentglobalid",   // matches BoreholeLogs.GUID
+    sortField: "BOT_M"               // where each interval starts, so holes list top to bottom
+  },
+  samples: {
+    url: "https://services8.arcgis.com/9xnaIOyvIUUiImVv/arcgis/rest/services/Borehole_log_ver_3_Test/FeatureServer/3",
+    parentField: "parentglobalid1",  // field on Samples
+    matchesHoleField: "parentglobalid", // the Holes field it equals (use "GlobalID" if each sample points at its own hole)
+    sortField: "SAMPLE_BOT"                    // optional: field name of "From (m)" so samples list by depth
+  },
+
+  // The well ID stored on each borehole point (auto-filled in Field Maps).
+  // People pick or type one well ID, and only that well's boreholes are downloaded.
+  well: {
+    field: "UWI_LINK",         // field on the points layer that holds the well ID
+    label: "UWI Link"
+  },
+
+  // Columns to leave out of the download, per table (field names, any case). Example for samples:
+  // ["SCR_MISSING", "BG_FLAG", "FLAG_TXT", "SAMPLE_HDR"]
+  exclude: { points: [], logs: [], holes: [], samples: [] },
+  fileBaseName: "boreholes"
+};
+
+/* ---------- small helpers ---------- */
+const KEY_NAMES = ["objectid", "globalid", "guid", "globalid_2", "parentglobalid", "parentglobalid1"];
+const KEY_TYPES = ["esriFieldTypeOID", "esriFieldTypeGlobalID", "esriFieldTypeGUID"];
+const NUMERIC_TYPES = ["esriFieldTypeInteger", "esriFieldTypeSmallInteger", "esriFieldTypeBigInteger", "esriFieldTypeDouble", "esriFieldTypeSingle", "esriFieldTypeOID"];
+const SESSION_KEY = "boreholeDownload.session";
+const PENDING_KEY = "boreholeDownload.pending";
+const warnings = [];
+const auth = { session: null, token: "" };
+
+function sqlStr(v) { return "'" + String(v).replace(/'/g, "''") + "'"; }
+function uniq(a) { return Array.from(new Set(a)); }
+function chunk(a, n) { const out = []; for (let i = 0; i < a.length; i += n) out.push(a.slice(i, i + n)); return out; }
+function pad2(n) { return String(n).padStart(2, "0"); }
+
+function isConfigured() {
+  return ["points", "logs", "holes", "samples"].every(function (k) {
+    return CONFIG[k].url && CONFIG[k].url.indexOf("YOUR-SERVER") === -1;
+  });
+}
+
+/* ---------- signing in (only when CONFIG.auth.clientId is set) ---------- */
+function authEnabled() { return !!CONFIG.auth.clientId; }
+
+function oauthOptions() {
+  return {
+    clientId: CONFIG.auth.clientId,
+    redirectUri: window.location.origin + window.location.pathname,
+    portal: CONFIG.auth.portal,
+    popup: false
+  };
+}
+
+function sessionValid() {
+  return !!(auth.session && auth.session.tokenExpires && auth.session.tokenExpires.getTime() > Date.now() + 60000);
+}
+
+function rememberSession(s) {
+  auth.session = s;
+  auth.token = s.token;
+  try { sessionStorage.setItem(SESSION_KEY, s.serialize()); } catch (e) { /* private mode: sign in again next time */ }
+}
+
+async function restoreSession() {
+  const R = window.arcgisRest;
+  if (!R || !R.ArcGISIdentityManager) throw new Error("Could not load the sign-in library. Check the internet connection and reload.");
+  const M = R.ArcGISIdentityManager;
+  const hash = window.location.hash || "";
+  if (/access_token=|error=/.test(hash)) {
+    const s = await M.completeOAuth2(oauthOptions());
+    if (s) rememberSession(s);
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  } else {
+    let raw = null;
+    try { raw = sessionStorage.getItem(SESSION_KEY); } catch (e) { raw = null; }
+    if (raw) {
+      try { auth.session = M.deserialize(raw); auth.token = auth.session.token; } catch (e) { auth.session = null; }
+    }
+  }
+  return sessionValid();
+}
+
+function startSignIn() {
+  try {
+    sessionStorage.setItem(PENDING_KEY, JSON.stringify({ well: $("wellInput").value }));
+  } catch (e) { /* ignore */ }
+  return window.arcgisRest.ArcGISIdentityManager.beginOAuth2(oauthOptions());
+}
+
+/* ---------- talking to the ArcGIS service ---------- */
+async function post(url, params) {
+  const body = new URLSearchParams();
+  body.set("f", "json");
+  Object.keys(params || {}).forEach(function (k) {
+    const v = params[k];
+    if (v === undefined || v === null) return;
+    body.set(k, typeof v === "string" ? v : (typeof v === "object" ? JSON.stringify(v) : String(v)));
+  });
+  if (auth.token) body.set("token", auth.token);
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: body
+  });
+  if (!res.ok) throw new Error("The server answered with an error (" + res.status + ").");
+  const json = await res.json();
+  if (json.error) {
+    if (json.error.code === 498 || json.error.code === 499) {
+      throw new Error(authEnabled()
+        ? "Your sign-in has expired, or your account cannot see these layers. Reload the page and sign in again."
+        : "These layers are not shared publicly, so this page cannot read them.");
+    }
+    throw new Error(json.error.message || ("Service error " + json.error.code));
+  }
+  return json;
+}
+
+const metaCache = {};
+function getMeta(url) {
+  if (!metaCache[url]) metaCache[url] = post(url, {});
+  return metaCache[url];
+}
+
+function oidOf(meta) {
+  const f = (meta.fields || []).filter(function (x) { return x.type === "esriFieldTypeOID"; })[0];
+  return f ? f.name : "OBJECTID";
+}
+
+async function queryAll(url, params) {
+  const meta = await getMeta(url);
+  const pageSize = Math.min(meta.maxRecordCount || 1000, 2000);
+  const canPage = !!(meta.advancedQueryCapabilities && meta.advancedQueryCapabilities.supportsPagination);
+  let out = [];
+  let offset = 0;
+  for (;;) {
+    const p = Object.assign({ where: "1=1", outFields: "*", returnGeometry: false }, params);
+    if (canPage) {
+      p.resultOffset = offset;
+      p.resultRecordCount = pageSize;
+      if (!p.orderByFields) p.orderByFields = oidOf(meta);
+    }
+    const json = await post(url + "/query", p);
+    const feats = json.features || [];
+    out = out.concat(feats);
+    if (!json.exceededTransferLimit || feats.length === 0) break;
+    if (!canPage) {
+      warnings.push("A layer returned only part of its records (" + (meta.name || url) + ").");
+      break;
+    }
+    offset += feats.length;
+  }
+  return out;
+}
+
+async function queryIn(url, field, values, extra, ignoreCase) {
+  let vals = values.filter(function (v) { return v !== null && v !== undefined && v !== ""; });
+  if (ignoreCase) vals = vals.map(function (v) { return String(v).toUpperCase(); });
+  vals = uniq(vals);
+  let out = [];
+  const parts = chunk(vals, 100);
+  for (let i = 0; i < parts.length; i++) {
+    const left = ignoreCase ? "UPPER(" + field + ")" : field;
+    const where = left + " IN (" + parts[i].map(sqlStr).join(",") + ")";
+    const feats = await queryAll(url, Object.assign({ where: where }, extra || {}));
+    out = out.concat(feats);
+  }
+  return out;
+}
+
+async function selectPoints(opts) {
+  const c = CONFIG.points;
+  const meta = await getMeta(c.url);
+  const fld = (meta.fields || []).filter(function (f) { return f.name.toLowerCase() === String(CONFIG.well.field).toLowerCase(); })[0];
+  if (!fld) throw new Error("The well ID field \"" + CONFIG.well.field + "\" was not found on the boreholes layer. Check CONFIG.well.field.");
+  const numeric = NUMERIC_TYPES.indexOf(fld.type) > -1;
+  let where;
+  if (numeric) {
+    if (isNaN(Number(opts.well))) throw new Error("The well ID must be a number.");
+    where = fld.name + " = " + Number(opts.well);
+  } else {
+    where = "UPPER(" + fld.name + ") = " + sqlStr(opts.well.toUpperCase());
+  }
+  const feats = await queryAll(c.url, { where: where, returnGeometry: true, outSR: 4326 });
+  return { feats: feats, missing: [] };
+}
+
+/* ---------- turning records into table rows ---------- */
+function isKeyField(f) {
+  return KEY_NAMES.indexOf(f.name.toLowerCase()) > -1 || KEY_TYPES.indexOf(f.type) > -1;
+}
+
+function columnsFor(meta, layerKey, includeKeys) {
+  const excl = new Set((CONFIG.exclude[layerKey] || []).map(function (s) { return s.toLowerCase(); }));
+  return (meta.fields || []).filter(function (f) {
+    if (excl.has(f.name.toLowerCase())) return false;
+    if (!includeKeys && isKeyField(f)) return false;
+    return true;
+  });
+}
+
+function headingsFor(fields, useNames) {
+  const seen = {};
+  return fields.map(function (f) {
+    let h = useNames ? f.name : (f.alias || f.name);
+    h = String(h).replace(/\s+/g, " ").replace(/:\s*$/, "").trim();
+    seen[h] = (seen[h] || 0) + 1;
+    return seen[h] > 1 ? h + " (" + f.name + ")" : h;
+  });
+}
+
+function codedMap(f) {
+  const d = f.domain;
+  if (d && d.type === "codedValue" && d.codedValues) {
+    const m = new Map();
+    d.codedValues.forEach(function (cv) { m.set(String(cv.code), cv.name); });
+    return m;
+  }
+  return null;
+}
+
+function fmtDate(ms) {
+  const d = new Date(ms);
+  if (isNaN(d.getTime())) return "";
+  return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) + " " +
+         pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+}
+
+function fmtValue(f, v, cmap) {
+  if (v === null || v === undefined) return "";
+  if (f.type === "esriFieldTypeDate" && typeof v === "number") return fmtDate(v);
+  if (cmap && cmap.has(String(v))) return cmap.get(String(v));
+  return v;
+}
+
+function sortRecords(feats, numField) {
+  feats.sort(function (a, b) {
+    const c = String(a.bh || "").localeCompare(String(b.bh || ""), undefined, { numeric: true });
+    if (c !== 0) return c;
+    if (!numField) return 0;
+    const x = Number(a.attributes[numField]);
+    const y = Number(b.attributes[numField]);
+    if (isNaN(x) && isNaN(y)) return 0;
+    if (isNaN(x)) return 1;
+    if (isNaN(y)) return -1;
+    return x - y;
+  });
+}
+
+function buildTable(name, layerKey, meta, feats, opts) {
+  const fields = columnsFor(meta, layerKey, opts.includeKeys);
+  const cmaps = fields.map(codedMap);
+  const header = (opts.addBorehole ? ["Borehole ID"] : [])
+    .concat(headingsFor(fields, opts.useNames))
+    .concat((opts.extra || []).map(function (e) { return e.head; }));
+  const rows = feats.map(function (ft) {
+    const a = ft.attributes || {};
+    const row = [];
+    if (opts.addBorehole) row.push(ft.bh || "");
+    fields.forEach(function (f, i) { row.push(fmtValue(f, a[f.name], cmaps[i])); });
+    (opts.extra || []).forEach(function (e) { row.push(e.get(ft)); });
+    return row;
+  });
+  return { name: name, header: header, rows: rows };
+}
+
+/* ---------- writing files ---------- */
+function csvCell(v) {
+  if (v === null || v === undefined) return "";
+  let s = String(v);
+  if (typeof v === "string" && /^[=+\-@]/.test(s) && isNaN(Number(s))) s = "'" + s; // keep spreadsheets from reading text as a formula
+  if (/[",\r\n]/.test(s)) s = '"' + s.replace(/"/g, '""') + '"';
+  return s;
+}
+
+function toCsv(t) {
+  return "﻿" + [t.header].concat(t.rows).map(function (r) { return r.map(csvCell).join(","); }).join("\r\n");
+}
+
+function saveBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  const dl = $("dl");
+  dl.href = url;
+  dl.download = filename;
+  $("fallback").hidden = false;
+  setTimeout(function () { URL.revokeObjectURL(url); }, 10 * 60 * 1000);
+}
+
+function makeWorkbookBlob(tables, infoRows) {
+  const wb = XLSX.utils.book_new();
+  tables.forEach(function (t) {
+    const ws = XLSX.utils.aoa_to_sheet([t.header].concat(t.rows));
+    ws["!cols"] = t.header.map(function (h, i) {
+      let w = String(h).length;
+      t.rows.slice(0, 200).forEach(function (r) {
+        const len = r[i] === undefined || r[i] === null ? 0 : String(r[i]).length;
+        if (len > w) w = len;
+      });
+      return { wch: Math.min(45, w + 2) };
+    });
+    XLSX.utils.book_append_sheet(wb, ws, t.name);
+  });
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(infoRows), "Export info");
+  const out = XLSX.write(wb, { bookType: "xlsx", type: "array" });
+  return new Blob([out], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+}
+
+async function makeZipBlob(tables, infoRows) {
+  const zip = new JSZip();
+  tables.forEach(function (t) { zip.file(t.name.replace(/[^A-Za-z0-9 _-]/g, "") + ".csv", toCsv(t)); });
+  zip.file("Export info.csv", toCsv({ header: infoRows[0], rows: infoRows.slice(1) }));
+  return zip.generateAsync({ type: "blob" });
+}
+
+/* ---------- the whole download ---------- */
+async function buildExport(opts) {
+  const metas = {};
+  const keys = ["points", "logs", "holes", "samples"];
+  const loaded = await Promise.all(keys.map(function (k) { return getMeta(CONFIG[k].url); }));
+  keys.forEach(function (k, i) { metas[k] = loaded[i]; });
+
+  const sel = await selectPoints(opts);
+  const points = sel.feats;
+  if (points.length === 0) throw new Error("No boreholes found for well ID \"" + opts.well + "\".");
+  opts.progress(points.length + " boreholes selected.");
+
+  const P = CONFIG.points;
+  const ptBh = new Map();
+  points.forEach(function (ft) {
+    const key = ft.attributes[P.keyField];
+    ft.bh = ft.attributes[P.idField];
+    if (key) ptBh.set(key, ft.bh);
+  });
+
+  const logs = await queryIn(CONFIG.logs.url, CONFIG.logs.keyField, Array.from(ptBh.keys()));
+  logs.forEach(function (ft) { ft.bh = ptBh.get(ft.attributes[CONFIG.logs.keyField]) || ""; });
+  opts.progress(logs.length + " drilling records.");
+
+  const holes = await queryIn(CONFIG.holes.url, CONFIG.holes.parentField,
+    logs.map(function (ft) { return ft.attributes[CONFIG.logs.keyField]; }));
+  holes.forEach(function (ft) { ft.bh = ptBh.get(ft.attributes[CONFIG.holes.parentField]) || ""; });
+  opts.progress(holes.length + " holes.");
+
+  const S = CONFIG.samples;
+  const holeBh = new Map();
+  holes.forEach(function (ft) {
+    const v = ft.attributes[S.matchesHoleField];
+    if (v) holeBh.set(v, ft.bh);
+  });
+  const samples = await queryIn(S.url, S.parentField, Array.from(holeBh.keys()));
+  samples.forEach(function (ft) { ft.bh = holeBh.get(ft.attributes[S.parentField]) || ""; });
+  opts.progress(samples.length + " samples.");
+
+  sortRecords(points, "");
+  sortRecords(logs, "");
+  sortRecords(holes, CONFIG.holes.sortField);
+  sortRecords(samples, S.sortField);
+
+  const common = { includeKeys: opts.includeKeys, useNames: opts.useNames };
+  const lonLat = [
+    { head: "Longitude", get: function (ft) { return ft.geometry && ft.geometry.x != null ? Math.round(ft.geometry.x * 1e6) / 1e6 : ""; } },
+    { head: "Latitude", get: function (ft) { return ft.geometry && ft.geometry.y != null ? Math.round(ft.geometry.y * 1e6) / 1e6 : ""; } }
+  ];
+  const tables = [
+    buildTable("Boreholes", "points", metas.points, points, Object.assign({ addBorehole: false, extra: lonLat }, common)),
+    buildTable("Drilling info", "logs", metas.logs, logs, Object.assign({ addBorehole: true }, common)),
+    buildTable("Holes", "holes", metas.holes, holes, Object.assign({ addBorehole: true }, common)),
+    buildTable("Samples", "samples", metas.samples, samples, Object.assign({ addBorehole: true }, common))
+  ];
+
+  const info = [
+    ["Item", "Value"],
+    ["Exported", fmtDate(Date.now())],
+    ["Selection", opts.describe],
+    ["Boreholes", points.length],
+    ["Drilling records", logs.length],
+    ["Holes", holes.length],
+    ["Samples", samples.length]
+  ];
+  return { tables: tables, info: info, missing: sel.missing, counts: [points.length, logs.length, holes.length, samples.length] };
+}
+
+/* ---------- page wiring ---------- */
+function $(id) { return document.getElementById(id); }
+function currentValue(name) {
+  const el = document.querySelector('input[name="' + name + '"]:checked');
+  return el ? el.value : "";
+}
+function setStatus(text, kind) { const s = $("status"); s.textContent = text; s.className = kind || ""; }
+function addLog(text, kind) {
+  const li = document.createElement("li");
+  li.textContent = text;
+  if (kind) li.className = kind;
+  $("log").appendChild(li);
+}
+function clearLog() { $("log").innerHTML = ""; $("fallback").hidden = true; }
+
+async function run() {
+  const btn = $("go");
+  if (btn.disabled) return;
+  btn.disabled = true;
+  clearLog();
+  warnings.length = 0;
+  try {
+    if (!isConfigured()) throw new Error("This page has not been set up yet (layer addresses missing).");
+    if (typeof XLSX === "undefined" || typeof JSZip === "undefined") {
+      throw new Error("Could not load the file libraries. Check the internet connection and try again.");
+    }
+    if (authEnabled() && !sessionValid()) {
+      setStatus("Your sign-in has expired. Signing in again…", "warn");
+      await startSignIn();
+      return;
+    }
+    const format = currentValue("format");
+    const well = $("wellInput").value.trim();
+    if (!well) throw new Error("Pick or type a well ID first.");
+    const opts = {
+      well: well,
+      includeKeys: $("optKeys").checked,
+      useNames: $("optNames").checked,
+      progress: function (t) { addLog(t); },
+      describe: (CONFIG.well.label || "Well ID") + ": " + well
+    };
+    setStatus("Collecting data…");
+    const result = await buildExport(opts);
+    setStatus("Building the file…");
+    const stamp = new Date();
+    const base = CONFIG.fileBaseName + "_" + stamp.getFullYear() + pad2(stamp.getMonth() + 1) + pad2(stamp.getDate());
+    if (format === "csv") {
+      saveBlob(await makeZipBlob(result.tables, result.info), base + ".zip");
+    } else {
+      saveBlob(makeWorkbookBlob(result.tables, result.info), base + ".xlsx");
+    }
+    if (result.missing.length) addLog("Not found: " + result.missing.join(", "), "warn");
+    warnings.forEach(function (w) { addLog(w, "warn"); });
+    setStatus("Done: " + result.counts[0] + " boreholes, " + result.counts[2] + " holes, " + result.counts[3] + " samples.", "ok");
+  } catch (err) {
+    setStatus(err && err.message ? err.message : String(err), "err");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function loadWells() {
+  const meta = await getMeta(CONFIG.points.url);
+  const fld = (meta.fields || []).filter(function (f) { return f.name.toLowerCase() === String(CONFIG.well.field).toLowerCase(); })[0];
+  if (!fld) { setStatus("The well ID field \"" + CONFIG.well.field + "\" was not found on the boreholes layer.", "err"); return; }
+  let feats;
+  try {
+    feats = await queryAll(CONFIG.points.url, { outFields: fld.name, returnDistinctValues: true, orderByFields: fld.name });
+  } catch (e) { return; }   // typing a well ID still works without suggestions
+  const seenUp = new Set();
+  const values = feats.map(function (ft) { return ft.attributes[fld.name]; })
+    .filter(function (v) {
+      if (v === null || v === undefined || v === "") return false;
+      const k = String(v).toUpperCase();
+      if (seenUp.has(k)) return false;
+      seenUp.add(k);
+      return true;
+    });
+  const list = $("wellList");
+  list.innerHTML = "";
+  values.forEach(function (v) {
+    const o = document.createElement("option");
+    o.value = String(v);
+    list.appendChild(o);
+  });
+}
+
+function restorePending() {
+  let pending = null;
+  try { pending = JSON.parse(sessionStorage.getItem(PENDING_KEY) || "null"); sessionStorage.removeItem(PENDING_KEY); } catch (e) { pending = null; }
+  const params = new URLSearchParams(window.location.search);
+  const well = params.get("well") || (pending && pending.well) || "";
+  if (well) $("wellInput").value = well;
+}
+
+async function init() {
+  $("go").addEventListener("click", run);
+  $("signinBtn").addEventListener("click", function () {
+    startSignIn().catch(function (e) { setStatus(e && e.message ? e.message : String(e), "err"); });
+  });
+  restorePending();
+  if (!isConfigured()) { $("setup").hidden = false; return; }
+  try {
+    if (authEnabled()) {
+      const ok = await restoreSession();
+      if (!ok) { $("signin").hidden = false; $("main").hidden = true; return; }
+    }
+    $("signin").hidden = true;
+    $("main").hidden = false;
+    await loadWells();
+  } catch (e) {
+    setStatus(e && e.message ? e.message : String(e), "err");
+  }
+}
+
+document.addEventListener("DOMContentLoaded", init);
+</script>
+</body>
+</html>
