@@ -109,7 +109,7 @@ const CONFIG = {
   // whose Redirect URL is the exact address of this page.
   auth: {
     clientId: "j0X4VkOgCYJmsMVM",
-    portal: "https://auroraenviro.maps.arcgis.com"   // for ArcGIS Enterprise use https://<your portal>/sharing/rest
+    portal: "https://auroraenviro.maps.arcgis.com/sharing/rest"   // for ArcGIS Enterprise use https://<your portal>/sharing/rest
   },
 
   points: {
@@ -130,14 +130,14 @@ const CONFIG = {
     url: "https://services8.arcgis.com/9xnaIOyvIUUiImVv/arcgis/rest/services/Borehole_log_ver_3_Test/FeatureServer/3",
     parentField: "parentglobalid1",  // field on Samples
     matchesHoleField: "parentglobalid", // the Holes field it equals (use "GlobalID" if each sample points at its own hole)
-    sortField: "SAMPLE_BOT"                    // optional: field name of "From (m)" so samples list by depth
+    sortField: "SAMPLE_TOP"                    // optional: field name of "From (m)" so samples list by depth
   },
 
   // The well ID stored on each borehole point (auto-filled in Field Maps).
   // People pick or type one well ID, and only that well's boreholes are downloaded.
   well: {
     field: "UWI_LINK",         // field on the points layer that holds the well ID
-    label: "UWI Link"
+    label: "Well ID"
   },
 
   // Columns to leave out of the download, per table (field names, any case). Example for samples:
@@ -193,10 +193,14 @@ async function restoreSession() {
   if (!R || !R.ArcGISIdentityManager) throw new Error("Could not load the sign-in library. Check the internet connection and reload.");
   const M = R.ArcGISIdentityManager;
   const hash = window.location.hash || "";
-  if (/access_token=|error=/.test(hash)) {
+  const query = window.location.search || "";
+  if (/access_token=|error=/.test(hash) || /[?&](code|error)=/.test(query)) {
     const s = await M.completeOAuth2(oauthOptions());
     if (s) rememberSession(s);
-    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    const keep = new URLSearchParams(query);
+    ["code", "state", "error", "error_description"].forEach(function (k) { keep.delete(k); });
+    const rest = keep.toString();
+    window.history.replaceState(null, "", window.location.pathname + (rest ? "?" + rest : ""));
   } else {
     let raw = null;
     try { raw = sessionStorage.getItem(SESSION_KEY); } catch (e) { raw = null; }
