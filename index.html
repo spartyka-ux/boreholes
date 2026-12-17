@@ -80,6 +80,13 @@
       <label><input type="radio" name="format" value="csv">CSV files in a ZIP (one file per table)</label>
       <label><input type="checkbox" id="optKeys" checked>Include ID columns (lets you relate the tables again)</label>
       <label><input type="checkbox" id="optNames">Use field names instead of labels in the column headings</label>
+      <label class="stack">UTM coordinates (Easting X, Northing Y)
+        <select id="utmZone" aria-label="UTM zone">
+          <option value="auto">Zone chosen from each borehole's location</option>
+          <option value="11">Zone 11 for every borehole</option>
+          <option value="12">Zone 12 for every borehole</option>
+        </select>
+      </label>
     </section>
 
     <button id="go" type="button">Download</button>
@@ -108,28 +115,27 @@ const CONFIG = {
   // with your organization, paste the Client ID of an "OAuth 2.0 credentials" item
   // whose Redirect URL is the exact address of this page.
   auth: {
-    clientId: "j0X4VkOgCYJmsMVM",
-    portal: "https://auroraenviro.maps.arcgis.com/sharing/rest"   // for ArcGIS Enterprise use https://<your portal>/sharing/rest
+    clientId: "",
+    portal: "https://auroraenviro.maps.arcgis.com/"   // for ArcGIS Enterprise use https://<your portal>/sharing/rest
   },
 
   points: {
-    url: "https://services8.arcgis.com/9xnaIOyvIUUiImVv/arcgis/rest/services/Borehole_log_ver_3_Test/FeatureServer/0",
-    idField: "BOREHOLE_ID",          // borehole name shown to people
+    url: "https://services8.arcgis.com/9xnaIOyvIUUiImVv/arcgis/rest/services/BOREHOLES_2027/FeatureServer/0",
+    idField: "BH_ID",          // borehole name shown to people
     keyField: "GlobalID_2"     // matches BoreholeLogs.GUID
   },
   logs: {
-    url: "https://services8.arcgis.com/9xnaIOyvIUUiImVv/arcgis/rest/services/Borehole_log_ver_3_Test/FeatureServer/1",
+    url: "https://services8.arcgis.com/9xnaIOyvIUUiImVv/arcgis/rest/services/BOREHOLES_2027/FeatureServer/3",
     keyField: "GUID"           // matches Points.GlobalID_2, and Holes.parentglobalid
   },
   holes: {
-    url: "https://services8.arcgis.com/9xnaIOyvIUUiImVv/arcgis/rest/services/Borehole_log_ver_3_Test/FeatureServer/2",
+    url: "https://services8.arcgis.com/9xnaIOyvIUUiImVv/arcgis/rest/services/BOREHOLES_2027/FeatureServer/1",
     parentField: "parentglobalID",   // matches BoreholeLogs.GUID
-    sortField: "BOT_M"               // where each interval starts, so holes list top to bottom
+    sortField: "DEPTH_M"            // "Top of unit": where each interval starts, so holes list top to bottom
   },
   samples: {
-    url: "https://services8.arcgis.com/9xnaIOyvIUUiImVv/arcgis/rest/services/Borehole_log_ver_3_Test/FeatureServer/3",
-    parentField: "parentglobalID1",  // field on Samples
-    matchesHoleField: "parentglobalID", // the Holes field it equals (use "GlobalID" if each sample points at its own hole)
+    url: "https://services8.arcgis.com/9xnaIOyvIUUiImVv/arcgis/rest/services/BOREHOLES_2027/FeatureServer/2",
+    parentField: "parentglobalID1",  // field on Samples that points at the drilling record (its GlobalID or GUID)
     sortField: "SAMPLE_TOP"                    // optional: field name of "From (m)" so samples list by depth
   },
 
@@ -377,10 +383,46 @@ function sortRecords(feats, numField) {
   });
 }
 
+/* Longitude/latitude (degrees) to UTM easting/northing (metres), northern hemisphere.
+   Standard transverse Mercator series on the GRS80/WGS84 ellipsoid; millimetre accuracy inside a zone. */
+function utmZoneFor(lon) { return Math.floor((lon + 180) / 6) + 1; }
+function toUtm(lon, lat, zone) {
+  const a = 6378137, f = 1 / 298.257223563, k0 = 0.9996;
+  const e2 = f * (2 - f), ep2 = e2 / (1 - e2), rad = Math.PI / 180;
+  const phi = lat * rad, lam0 = ((zone - 1) * 6 - 180 + 3) * rad;
+  const sin = Math.sin(phi), cos = Math.cos(phi), tan = Math.tan(phi);
+  const N = a / Math.sqrt(1 - e2 * sin * sin);
+  const T = tan * tan, C = ep2 * cos * cos, A = cos * (lon * rad - lam0);
+  const e4 = e2 * e2, e6 = e4 * e2;
+  const M = a * ((1 - e2 / 4 - 3 * e4 / 64 - 5 * e6 / 256) * phi
+    - (3 * e2 / 8 + 3 * e4 / 32 + 45 * e6 / 1024) * Math.sin(2 * phi)
+    + (15 * e4 / 256 + 45 * e6 / 1024) * Math.sin(4 * phi)
+    - (35 * e6 / 3072) * Math.sin(6 * phi));
+  const x = k0 * N * (A + (1 - T + C) * Math.pow(A, 3) / 6 + (5 - 18 * T + T * T + 72 * C - 58 * ep2) * Math.pow(A, 5) / 120) + 500000;
+  const y = k0 * (M + N * tan * (A * A / 2 + (5 - T + 9 * C + 4 * C * C) * Math.pow(A, 4) / 24
+    + (61 - 58 * T + T * T + 600 * C - 330 * ep2) * Math.pow(A, 6) / 720));
+  return { x: x, y: y };
+}
+function utmFor(ft, setting) {
+  const g = ft.geometry;
+  if (!g || g.x == null || g.y == null) return null;
+  const zone = setting === "11" || setting === "12" ? Number(setting) : utmZoneFor(g.x);
+  const r = toUtm(g.x, g.y, zone);
+  return { zone: zone, e: Math.round(r.x * 100) / 100, n: Math.round(r.y * 100) / 100 };
+}
+
+/* IDs compare without braces or letter case; GUID-type fields are queried in the braced upper-case form. */
+function normKey(v) { return String(v == null ? "" : v).replace(/[{}]/g, "").toLowerCase(); }
+function keysFor(meta, fieldName, keys) {
+  const fld = (meta.fields || []).filter(function (f) { return f.name.toLowerCase() === String(fieldName).toLowerCase(); })[0];
+  const isGuid = fld && (fld.type === "esriFieldTypeGUID" || fld.type === "esriFieldTypeGlobalID");
+  return keys.map(function (k) { return isGuid ? "{" + k.toUpperCase() + "}" : k; });
+}
+
 function buildTable(name, layerKey, meta, feats, opts) {
   const fields = columnsFor(meta, layerKey, opts.includeKeys);
   const cmaps = fields.map(codedMap);
-  const header = (opts.addBorehole ? ["Borehole ID"] : [])
+  const header = (opts.addBorehole ? [opts.bhHead || "Borehole ID"] : [])
     .concat(headingsFor(fields, opts.useNames))
     .concat((opts.extra || []).map(function (e) { return e.head; }));
   const rows = feats.map(function (ft) {
@@ -472,19 +514,25 @@ async function buildExport(opts) {
   logs.forEach(function (ft) { ft.bh = ptBh.get(ft.attributes[CONFIG.logs.keyField]) || ""; });
   opts.progress(logs.length + " drilling records.");
 
+  // A child record can point at its drilling record's GUID field or at the record's own GlobalID
+  // (Survey123 repeats normally use the GlobalID), so accept either.
+  const logGidField = (metas.logs.fields || []).filter(function (f) { return f.type === "esriFieldTypeGlobalID"; })[0];
+  const logBh = new Map();
+  logs.forEach(function (ft) {
+    [ft.attributes[CONFIG.logs.keyField], logGidField ? ft.attributes[logGidField.name] : null].forEach(function (v) {
+      if (v) logBh.set(normKey(v), ft.bh);
+    });
+  });
+  const logKeys = Array.from(logBh.keys());
+
   const holes = await queryIn(CONFIG.holes.url, CONFIG.holes.parentField,
-    logs.map(function (ft) { return ft.attributes[CONFIG.logs.keyField]; }));
-  holes.forEach(function (ft) { ft.bh = ptBh.get(ft.attributes[CONFIG.holes.parentField]) || ""; });
+    keysFor(metas.holes, CONFIG.holes.parentField, logKeys));
+  holes.forEach(function (ft) { ft.bh = logBh.get(normKey(ft.attributes[CONFIG.holes.parentField])) || ""; });
   opts.progress(holes.length + " holes.");
 
   const S = CONFIG.samples;
-  const holeBh = new Map();
-  holes.forEach(function (ft) {
-    const v = ft.attributes[S.matchesHoleField];
-    if (v) holeBh.set(v, ft.bh);
-  });
-  const samples = await queryIn(S.url, S.parentField, Array.from(holeBh.keys()));
-  samples.forEach(function (ft) { ft.bh = holeBh.get(ft.attributes[S.parentField]) || ""; });
+  const samples = await queryIn(S.url, S.parentField, keysFor(metas.samples, S.parentField, logKeys));
+  samples.forEach(function (ft) { ft.bh = logBh.get(normKey(ft.attributes[S.parentField])) || ""; });
   opts.progress(samples.length + " samples.");
 
   sortRecords(points, "");
@@ -492,8 +540,14 @@ async function buildExport(opts) {
   sortRecords(holes, CONFIG.holes.sortField);
   sortRecords(samples, S.sortField);
 
-  const common = { includeKeys: opts.includeKeys, useNames: opts.useNames };
+  const idFld = (metas.points.fields || []).filter(function (f) { return f.name === P.idField; })[0];
+  const bhHead = idFld ? headingsFor([idFld], opts.useNames)[0] : "Borehole ID";
+  const common = { includeKeys: opts.includeKeys, useNames: opts.useNames, bhHead: bhHead };
+  const utmSetting = opts.utm || "auto";
   const lonLat = [
+    { head: "UTM zone", get: function (ft) { const u = utmFor(ft, utmSetting); return u ? u.zone : ""; } },
+    { head: "Easting X (m)", get: function (ft) { const u = utmFor(ft, utmSetting); return u ? u.e : ""; } },
+    { head: "Northing Y (m)", get: function (ft) { const u = utmFor(ft, utmSetting); return u ? u.n : ""; } },
     { head: "Longitude", get: function (ft) { return ft.geometry && ft.geometry.x != null ? Math.round(ft.geometry.x * 1e6) / 1e6 : ""; } },
     { head: "Latitude", get: function (ft) { return ft.geometry && ft.geometry.y != null ? Math.round(ft.geometry.y * 1e6) / 1e6 : ""; } }
   ];
@@ -508,6 +562,7 @@ async function buildExport(opts) {
     ["Item", "Value"],
     ["Exported", fmtDate(Date.now())],
     ["Selection", opts.describe],
+    ["Coordinates", "UTM, " + (utmSetting === "auto" ? "zone chosen from each borehole's location" : "zone " + utmSetting) + "; longitude/latitude in degrees (WGS84)"],
     ["Boreholes", points.length],
     ["Drilling records", logs.length],
     ["Holes", holes.length],
@@ -554,6 +609,7 @@ async function run() {
       well: well,
       includeKeys: $("optKeys").checked,
       useNames: $("optNames").checked,
+      utm: $("utmZone").value || "auto",
       progress: function (t) { addLog(t); },
       describe: (CONFIG.well.label || "Well ID") + ": " + well
     };
