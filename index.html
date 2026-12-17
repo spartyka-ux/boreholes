@@ -140,7 +140,7 @@ const DEFAULTS = {
   samples: {
     url: "https://services8.arcgis.com/9xnaIOyvIUUiImVv/arcgis/rest/services/BOREHOLES_2027/FeatureServer/2",
     parentField: "parentglobalid1",  // field on Samples that points at the drilling record (its GlobalID or GUID)
-    sortField: "SAMPLE_TOP"                    // optional: field name of "From (m)" so samples list by depth
+    sortField: ""                    // optional: field name of "From (m)" so samples list by depth
   },
 
   // The well ID stored on each borehole point (auto-filled in Field Maps).
@@ -340,7 +340,7 @@ async function selectPoints(opts) {
     where = "UPPER(" + fld.name + ") = " + sqlStr(opts.well.toUpperCase());
   }
   const feats = await queryAll(c.url, { where: where, returnGeometry: true, outSR: 4326 });
-  return { feats: feats, missing: [] };
+  return { feats: feats, missing: [], wellValue: feats.length ? feats[0].attributes[fld.name] : "" };
 }
 
 /* ---------- turning records into table rows ---------- */
@@ -590,7 +590,7 @@ async function buildExport(opts) {
     ["Holes", holes.length],
     ["Samples", samples.length]
   ];
-  return { tables: tables, info: info, missing: sel.missing, counts: [points.length, logs.length, holes.length, samples.length] };
+  return { tables: tables, info: info, wellValue: sel.wellValue, missing: sel.missing, counts: [points.length, logs.length, holes.length, samples.length] };
 }
 
 /* ---------- page wiring ---------- */
@@ -598,6 +598,12 @@ function $(id) { return document.getElementById(id); }
 function currentValue(name) {
   const el = document.querySelector('input[name="' + name + '"]:checked');
   return el ? el.value : "";
+}
+/* File name: <fileBaseName>_<well ID>, with characters that are not allowed in file names replaced. */
+function fileNameFor(prefix, well) {
+  const w = String(well == null ? "" : well).trim()
+    .replace(/[\\\/:*?"<>|]+/g, "-").replace(/\s+/g, "_").replace(/^[-_.]+|[-_.]+$/g, "");
+  return [prefix, w].filter(Boolean).join("_") || "boreholes";
 }
 function setStatus(text, kind) { const s = $("status"); s.textContent = text; s.className = kind || ""; }
 function addLog(text, kind) {
@@ -638,8 +644,7 @@ async function run() {
     setStatus("Collecting data…");
     const result = await buildExport(opts);
     setStatus("Building the file…");
-    const stamp = new Date();
-    const base = CONFIG.fileBaseName + "_" + stamp.getFullYear() + pad2(stamp.getMonth() + 1) + pad2(stamp.getDate());
+    const base = fileNameFor(CONFIG.fileBaseName, result.wellValue != null && result.wellValue !== "" ? result.wellValue : well);
     if (format === "csv") {
       saveBlob(await makeZipBlob(result.tables, result.info), base + ".zip");
     } else {
